@@ -1,0 +1,59 @@
+x-runtime: &runtime
+  image: deepfield-phase11-backend:2015debb
+  pull_policy: never
+  working_dir: /app
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql://yanji:yanji-demo@db:5432/yanji
+    ALLOWED_ORIGINS: http://localhost:15174,http://127.0.0.1:15174
+    PYTHONDONTWRITEBYTECODE: "1"
+  volumes:
+    - ./backend:/app:ro
+
+services:
+  db:
+    image: mirror.gcr.io/pgvector/pgvector:pg16
+    pull_policy: never
+    environment:
+      POSTGRES_USER: yanji
+      POSTGRES_PASSWORD: yanji-demo
+      POSTGRES_DB: yanji
+    volumes:
+      - yanji_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "yanji", "-d", "yanji"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    <<: *runtime
+    command: ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:18081:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 4s
+      timeout: 4s
+      retries: 20
+
+  worker:
+    <<: *runtime
+    command: ["python", "-m", "worker"]
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  frontend:
+    image: nginx:1.31.2-alpine
+    pull_policy: never
+    volumes:
+      - ./frontend/dist-yanji:/usr/share/nginx/html:ro
+    ports:
+      - "127.0.0.1:15174:80"
+
+volumes:
+  yanji_pgdata:
