@@ -1,197 +1,154 @@
-# Deepfield
+# ResearchTrance
 
-This checkout extends [Shrish Kapoor’s upstream Deepfield](https://github.com/shrish186/deepfield/tree/2015debb252e4000efdb95e85a8c0c61fb3af1b0) with the PostgreSQL task queue and browser progress described below.
+ResearchTrance 是一款可自托管的多智能体深度研究应用。输入一个问题，系统会检索网页与学术资料，提取和交叉核对不同来源的主张，并生成带引用的研究报告。你可以查看结论对应的证据、了解来源之间的分歧，也可以在同一个研究线程里继续追问。
 
-**An AI deep-research engine that reads the web, cross-references what it finds, and surfaces where the sources *disagree* — then remembers it all in a knowledge graph that gets smarter with every question.**
+![ResearchTrance 中文首页，展示问题输入框和研究模式](docs/researchtrance-hero.webp)
 
-Most AI search tools give you one confident answer and throw away their work. Deepfield treats research as a multi-stage agent pipeline and **persists the structured result**. Deep research with embeddings enabled can contribute evidence to the shared disagreement graph.
+## 功能与界面
 
-<p align="center">
-  <img src="docs/hero.png" alt="Deepfield landing" width="800">
-</p>
+- **发起研究与追问**。在研究线程中提交问题，按需进行深度研究、快速研究或对话追问，并在历史记录中查看已有报告。
+- **跟踪研究进度**。查看检索、分析与报告生成过程中的 Agent 日志。使用服务端凭据的深度研究任务支持刷新页面后按原报告继续查看已保存的进度。
+- **阅读证据与引用**。研究报告集中展示研究结论、资料来源、证据分歧与仍待回答的问题，支持导出引用。
+- **浏览分歧图谱**。配置向量嵌入服务后，深度研究可以把规范化主张及其证据关系写入共享图谱，供后续查询和比较。
 
-<p align="center">
-  <em>Built with</em><br>
-  <img alt="Python" src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white">
-  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white">
-  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-pipeline-1C3C3C">
-  <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white">
-  <img alt="React" src="https://img.shields.io/badge/React-Vite-61DAFB?logo=react&logoColor=black">
-  <img alt="Docker" src="https://img.shields.io/badge/Docker-compose-2496ED?logo=docker&logoColor=white">
-</p>
+![ResearchTrance 中文研究报告，展示研究结论和引用导出入口](docs/researchtrance-report.webp)
 
----
+![ResearchTrance 分歧图谱，展示长上下文模型与 RAG 的观点分歧和证据来源](docs/researchtrance-disagreement-graph.webp)
 
-## What makes it different
+## 系统架构
 
-Run the same question into a normal LLM twice and you get two disconnected, throwaway answers. Deepfield instead:
+React 前端通过 FastAPI 提交研究请求和读取结果。下面的架构图展示服务端凭据模式下的深度研究路径。API 与独立 Worker 使用同一个 PostgreSQL 数据库，浏览器通过报告 ID 查询任务状态、日志和研究结果。
 
-- **Reads deeply, in parallel.** A fan-out layer reads each source in full and extracts atomic, checkable claims — not a one-shot summary.
-- **Cross-references claims.** Semantically identical claims from different sources are clustered, so you see how much independent support an assertion actually has.
-- **Surfaces disagreement instead of hiding it.** When sources contradict, Deepfield records the conflict and shows you both sides — the opposite of a single confident answer.
-- **Compounds over time.** Deep reports with embeddings enabled can contribute to a persistent **disagreement graph** (Postgres + `pgvector`). New claims are deduplicated by embedding similarity and *merged* into existing nodes; contradictions become edges whose strength grows each time an independent report surfaces them. The more you use it, the more it knows before you even ask.
-
-<p align="center">
-  <img src="docs/report.png" alt="A Deepfield report with conflicts and sources" width="800">
-</p>
-
-<p align="center">
-  <img src="docs/graph.png" alt="The cross-report disagreement graph explorer" width="800">
-</p>
-
----
-
-## Architecture
-
-Server-credential `deep` research creates a Report and Task in one PostgreSQL transaction. A separate Worker claims the Task and invokes the compiled LangGraph. The browser resumes by report ID and reads status and saved agent logs over HTTP. `basic`, BYOK `deep`, and `chat` keep their original FastAPI `BackgroundTasks` execution within the API process.
-
-```
-                          ┌─────────────────────────────────────────────┐
-   query ──▶  recall  ──▶ search ──▶ read (parallel) ──▶ cross-reference │
-              (graph)                  per-source            (cluster)    │
-                                       claims                             │
-                          │                                              │
-                          ▼                                              ▼
-                    prior-knowledge                              conflict detection
-                    injection                                    (contradictions)
-                          │                                              │
-                          ▼                                              ▼
-                       synthesis  ◀────  graph writer (persist claims + edges)
-                          │
-                          ▼
-                  persisted report ──▶  React UI (status and agent activity)
+```mermaid
+flowchart TD
+    UI["React 浏览器界面"] -->|"提交问题 · 查询报告与进度"| API["FastAPI"]
+    API -->|"写入报告和任务 · 读取结果"| DB[("PostgreSQL + pgvector")]
+    DB -->|"提供待认领任务"| W["独立 Worker"]
+    W -->|"执行研究"| G["LangGraph 工作流"]
+    W -->|"续租与更新任务状态"| DB
+    G -->|"保存日志、证据与报告"| DB
 ```
 
-- **Backend** — FastAPI (fully async) + SQLAlchemy 2.0 over Postgres (`asyncpg`).
-- **Agents** — a layered pipeline (`backend/agents/layer*.py`) orchestrated by LangGraph (`backend/pipeline/graph.py`). Web + academic source connectors (arXiv / Semantic Scholar / PubMed), credibility scoring, and claim extraction.
-- **Knowledge graph** — `canonical_claims` (with 1024-dim embeddings + ANN index), `claim_evidence`, and `claim_links` (contradiction edges). Deduplication via Voyage embeddings + pgvector cosine similarity.
-- **Progress** — Polling reads durable status and agent logs. Basic, BYOK deep, and chat also retain an authenticated in-process WebSocket feed.
-- **Auth and usage checks** use JWT and bcrypt for account access. The API checks applicable monthly per-account and global daily run counts before accepting server-credential `deep` requests. The count and insert are separate operations, so concurrent requests can exceed those thresholds. Configure billing controls and alerts with the providers separately.
-- **Performance** — Prompt caching reuses the shared per-source system prompt where supported, and a token bucket limits request rate.
-- **Frontend** — React + Vite + Tailwind, hash-routed, with a live agent feed, report view, and a read-only graph explorer.
+### 深度研究流程
 
-**Fail-soft by design:** research can complete without graph contributions when Voyage credentials are unset or the embedding service is unavailable.
+LangGraph 编排研究阶段。系统先尝试从已有图谱回忆相关资料，再搜索网页或学术来源。逐来源的阅读与主张提取可以并行执行，汇总后的证据交给后续节点比较、分析分歧和生成报告。
 
----
+```mermaid
+flowchart TD
+    Recall["回忆已有图谱证据"] --> Search["检索网页与学术资料"]
+    Search --> Read["并行阅读来源并提取主张"]
+    Read --> Compare["归并主张并交叉核对证据"]
+    Compare --> Conflict["识别分歧与研究缺口"]
+    Conflict --> Graph["归并图谱证据"]
+    Graph --> Report["综合证据并生成带引用的报告"]
+    Graph -.->|"启用向量嵌入时写入"| Knowledge[("共享知识图谱")]
+```
 
-## Tech stack
+### 持久化任务执行
 
-| Layer | Tools |
-|---|---|
-| Backend | Python, FastAPI, async SQLAlchemy 2.0, LangGraph, WebSockets |
-| Database | PostgreSQL + pgvector |
-| AI | Anthropic Claude (pipeline + synthesis), Voyage embeddings, prompt caching |
-| Sources | Tavily web search, arXiv, Semantic Scholar, PubMed |
-| Auth | JWT, bcrypt |
-| Frontend | React, Vite, Tailwind CSS, react-markdown |
-| Infra | Docker, Docker Compose |
-| Tests | pytest for backend regression with SQLite and PostgreSQL, plus Playwright for browser acceptance |
+使用服务端凭据的深度研究请求会在同一个 PostgreSQL 事务内创建 `Report` 和 `Task`。独立 Worker 认领任务并在运行期间通过心跳续租。待认领任务保存在数据库中，Worker 启动后可继续认领。运行中失去租约的任务会被回收并标记为失败。浏览器刷新后可按原报告 ID 恢复进度查询。快速研究、自带凭据的深度研究（BYOK）和对话沿用 API 进程内的执行方式。
 
----
+## 技术栈
 
-## Quickstart
+| 层级 | 技术 | 应用中的职责 |
+| --- | --- | --- |
+| 前端 | React、Vite、Tailwind CSS | 输入问题、展示研究进度、报告、引用和图谱 |
+| 后端 | Python、FastAPI、Pydantic、SQLAlchemy | 提供 HTTP 与 WebSocket 接口，校验请求并读写数据库 |
+| Agent 编排 | LangGraph | 组织检索、阅读、证据分析、图谱归并和报告生成 |
+| 模型与检索 | Anthropic Claude、Tavily、arXiv、Semantic Scholar、PubMed | 生成与分析文本，检索网页和学术资料 |
+| 数据与任务 | PostgreSQL、pgvector、独立 Python Worker | 保存研究数据与任务，支持向量查找和异步执行 |
+| 向量嵌入 | Voyage AI | 为主张匹配和图谱归并提供向量表示 |
+| 运行与测试 | Docker Compose、pytest、Playwright | 启动本地应用，验证 API、任务执行和浏览器交互 |
 
-> Requires Docker + Docker Compose. For a fresh local setup, follow the [database binding guidance](docs/durable-queue-runbook.md#compose) before starting Compose.
+## 快速开始
 
-```bash
-# From the root of this queue-enabled checkout, prepare local settings
-cp .env.example .env
-#   edit .env and add your keys:
-#     ANTHROPIC_API_KEY   (required)
-#     TAVILY_API_KEY      (required — web search)
-#     VOYAGE_API_KEY      (optional — enables the disagreement graph; omit to run without it)
-#     JWT_SECRET          (recommended — stable login sessions across restarts)
+准备 Docker 和 Docker Compose，进入仓库根目录。
 
-# Start PostgreSQL, API and frontend
+### 1. 配置环境变量
+
+首次启动前，将 `.env.example` 复制为 `.env`。在 Bash 中执行 `cp .env.example .env`，在 PowerShell 中执行 `Copy-Item .env.example .env`。已有 `.env` 时直接编辑对应配置。
+
+| 变量 | 用途 |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | 服务端深度研究使用的模型凭据 |
+| `TAVILY_API_KEY` | 服务端深度研究使用的网页检索凭据 |
+| `VOYAGE_API_KEY` | 可选，启用向量嵌入和图谱相关能力 |
+| `JWT_SECRET` | 签发登录令牌。建议使用固定值，便于应用重启后保留登录状态 |
+
+### 2. 启动应用和 Worker
+
+先启动 PostgreSQL、API 和前端。
+
+```sh
 docker compose up -d --build
-# Once curl --fail http://localhost:8000/health succeeds, run this in another terminal
+```
+
+确认 [API 健康检查](http://localhost:8000/health) 能访问后，在另一个终端启动独立 Worker。
+
+```sh
 docker compose run --rm --no-deps backend python -m worker
-
-# Open the app
-#   Frontend  →  http://localhost:5173
-#   API docs  →  http://localhost:8000/docs
 ```
 
-The API initializes the schema on startup, including the Task table and queue indexes. Compose gives the API and the Worker the same PostgreSQL `DATABASE_URL` through the `backend` service. Keep the API’s `JWT_SECRET` stable to preserve browser sessions across restarts. A Web service running alone can accept queued requests, which remain `pending` until a Worker claims them. See the [queue runbook](docs/durable-queue-runbook.md) for safe local database binding and credential-free acceptance.
+### 3. 发起一次研究
 
----
+打开 [应用首页](http://localhost:5173)，注册或登录后输入一个问题并选择深度研究。保持 Worker 运行，即可在页面跟踪任务进度，并在研究完成后打开报告查看来源与引用。
 
-## Selected API
+## 主要接口
 
-Interactive docs at `/docs`. A few of the endpoints:
+完整请求结构可查阅 [交互式 API 文档](http://localhost:8000/docs)。
 
-| Method | Path | Purpose |
-|---|---|---|
-| `POST` | `/auth/signup`, `/auth/login` | Account creation / login (JWT) |
-| `POST` | `/reports` | Start a research run (deep or basic) |
-| `GET` | `/reports/{id}` | Owned report status and sections |
-| `GET` | `/reports/{id}/progress` | Owned report status and cursor-based durable agent logs |
-| `GET` | `/reports/{id}/citations` | Export citations (APA / MLA / BibTeX) |
-| `GET` | `/usage` | Remaining monthly deep-run allowance |
-| `GET` | `/graph/disagreements` | Top contested claims across all reports |
-| `GET` | `/graph/claims/{id}` | A claim, its evidence, and its evolution over time |
-| `WS` | `/ws/reports/{id}` | Authenticated live progress for runs executed in the API process |
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `POST` | `/auth/signup`、`/auth/login` | 注册、登录 |
+| `POST` | `/reports` | 提交研究请求并获取报告 ID |
+| `GET` | `/reports/{id}` | 读取报告、来源、分歧与研究缺口 |
+| `GET` | `/reports/{id}/progress` | 查询队列报告的状态与增量 Agent 日志 |
+| `GET` | `/reports/{id}/citations` | 导出报告引用 |
+| `GET` | `/usage` | 查询深度研究剩余额度 |
+| `GET` | `/graph/disagreements` | 获取共享图谱中的分歧主张 |
+| `GET` | `/graph/claims/{id}` | 查看主张及其关联证据 |
+| `WS` | `/ws/reports/{id}` | 接收进程内执行路径的实时进度消息 |
 
----
+## 项目结构
 
-## Project structure
-
+```text
+.
+├── backend/
+│   ├── agents/                # 研究节点、检索连接器、嵌入与图谱写入
+│   ├── api/                   # 路由、认证与 WebSocket
+│   ├── db/                    # 数据模型、连接与任务队列
+│   │   └── task_queue.py      # 任务认领、续租、回收和状态提交
+│   ├── pipeline/              # LangGraph 编排与研究模式入口
+│   ├── tests/                 # 后端与任务执行测试
+│   ├── main.py                # FastAPI 应用入口
+│   └── worker.py              # 独立任务消费者入口
+├── frontend/
+│   ├── src/
+│   │   ├── components/        # 研究界面、报告与图谱组件
+│   │   └── hooks/             # 登录状态与研究进度
+│   └── tests/                 # 浏览器端验收
+├── docs/
+│   └── durable-queue-runbook.md
+├── .env.example               # 环境变量模板
+├── docker-compose.yml         # 本地服务编排
+├── DEPLOY.md                  # 部署说明
+└── LICENSE
 ```
-backend/
-  agents/        # layered research pipeline + embeddings, credibility, graph store
-  pipeline/      # LangGraph wiring (deep), plus basic + chat modes
-  api/           # FastAPI routes, auth, websocket
-  db/            # SQLAlchemy models, schema initialization and queue transactions
-  worker.py      # independent queue consumer
-  tests/         # pytest suites
-frontend/
-  src/components # React UI (agent feed, report view, graph explorer, auth)
-  src/hooks      # auth, WebSocket and progress polling hooks
-docker-compose.yml
-```
 
----
+## 测试与部署
 
-## Running tests
+在仓库根目录执行以下命令运行后端测试。
 
-```bash
+```sh
 cd backend
 python -m pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest -q -p no:cacheprovider
+python -m pytest
 ```
 
-Set `DEEPFIELD_TEST_POSTGRES_URL` to a dedicated pgvector-enabled test database before running the full backend suite. PostgreSQL cases are skipped when it is unset. From `frontend/`, use `npm ci` and `npm run build`. For `npm run test:browser`, follow the [isolated browser setup](docs/durable-queue-runbook.md#offline-browser-acceptance). The Spec records the [Phase F regression evidence](docs/specs/durable-task-queue.md#115-phase-f-project-closeout).
+涉及 PostgreSQL 行锁与跨进程行为的用例使用专用测试库。配置 `DEEPFIELD_TEST_POSTGRES_URL` 后再运行相关用例。数据库准备、浏览器验收和任务故障排查见[队列运行手册](docs/durable-queue-runbook.md)。
 
----
+自托管时，为 API 与 Worker 配置同一个 PostgreSQL 实例，并将 Worker 作为独立的常驻进程运行。生产环境变量和各组件的部署步骤见[部署说明](DEPLOY.md)。
 
-## Deploying
+## 来源与许可
 
-See [deployment instructions](DEPLOY.md) for the web image, PostgreSQL and the separate Worker process. The existing hosted examples configure the web service. A queue-enabled deployment also needs a Worker using the same database. Hosted rollout for this modification remains unverified.
-
----
-
-## Status & roadmap
-
-This is a working, end-to-end build. Known next steps:
-
-- **Scale** — server-credential deep research uses the PostgreSQL worker queue. Graph write throughput and polling load have not been benchmarked.
-- **Evaluation** — the claim-merge similarity threshold is a tuned constant; precision/recall evaluation is planned.
-- **Monetization** — application-side usage checks are in place. A paid tier remains a future option.
-
----
-
-## Self-hosting
-
-Use the [local quickstart](#quickstart) to start Compose and the separate Worker. For a hosted setup, use the [web service examples](DEPLOY.md) and provision a Worker separately. Provider calls are billed to the credentials used for the request. BYOK `deep` uses the supplied credentials and bypasses the shared server-credential deep run checks.
-
-## License
-
-[MIT](LICENSE) © 2026 Shrish Kapoor. Use it, fork it, build on it.
-
-## Note
-
-Deepfield generates AI-assisted research and can be wrong. It's a tool for accelerating and structuring research — verify anything important against the cited primary sources.
-
----
-
-<p align="center"><sub>Built by <a href="https://github.com/shrish186">Shrish Kapoor</a></sub></p>
+ResearchTrance 基于 Shrish Kapoor 的 [Deepfield](https://github.com/shrish186/deepfield) 二次开发。项目采用 MIT 许可，原版权与授权声明见 [LICENSE](LICENSE)。
