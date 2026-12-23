@@ -149,6 +149,3 @@ python -m pytest
 
 自托管时，为 API 与 Worker 配置同一个 PostgreSQL 实例，并将 Worker 作为独立的常驻进程运行。生产环境变量和各组件的部署步骤见[部署说明](DEPLOY.md)。
 
-## 来源与许可
-
-ResearchTrance 基于 Shrish Kapoor 的 [Deepfield](https://github.com/shrish186/deepfield) 二次开发。项目采用 MIT 许可，原版权与授权声明见 [LICENSE](LICENSE)。
